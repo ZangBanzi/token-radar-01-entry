@@ -44,6 +44,24 @@ export interface SensitivityReport {
   top_heavy_stability: number;
   /** Slugs of the five rows whose ranks swing the most under the shocks. */
   most_fragile: string[];
+  /** The same view aggregated per category, so a reader can see where the board is soft. */
+  categories: CategorySensitivity[];
+}
+
+/** The sensitivity view aggregated over one protocol category. */
+export interface CategorySensitivity {
+  category: string;
+  rows: number;
+  /** Median headline implied value in the category. */
+  median_implied_usd: number;
+  /** Median stability score in the category: how firmly its ordering holds. */
+  median_stability: number;
+  /** Median anchor spread in the category: how wide its anchor uncertainty runs. */
+  median_anchor_spread: number;
+  /** The category's most fragile row, or null when the category is empty (never, here). */
+  most_fragile: string | null;
+  /** The category's highest-ranked row: the slug a category-first reader meets first. */
+  leader: string;
 }
 
 const PEER_DOWN = 0.75;
@@ -76,6 +94,60 @@ function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+/**
+ * Aggregate the per-row sensitivity rows back into per-category views.
+ *
+ * The board rows carry the category; the sensitivity rows carry the shocks. Joining them
+ * on slug (unique — analyzeSensitivity refuses duplicates before this runs) gives, for
+ * every category on the board: its size, its median implied value, its median stability
+ * and anchor spread, its most fragile member and its leader. Categories are ordered by
+ * their best (lowest) headline rank, so the report reads in the same order a reader
+ * meets the categories on the board itself.
+ */
+function analyzeCategories(board: BoardRow[], rows: SensitivityRow[]): CategorySensitivity[] {
+  const bySlug = new Map<string, SensitivityRow>();
+  for (const row of rows) bySlug.set(row.slug, row);
+
+  const groups = new Map<string, BoardRow[]>();
+  for (const row of board) {
+    const list = groups.get(row.category) ?? [];
+    list.push(row);
+    groups.set(row.category, list);
+  }
+
+  const categories: CategorySensitivity[] = [];
+  for (const [category, members] of groups) {
+    const stressed = members.map((member) => bySlug.get(member.slug)!);
+    const fragile = [...stressed].sort(
+      (a, b) => b.worst_rank - b.best_rank - (a.worst_rank - a.best_rank) || a.rank - b.rank,
+    )[0]!;
+    const leader = [...members].sort((a, b) => a.rank - b.rank)[0]!;
+    categories.push({
+      category,
+      rows: members.length,
+      median_implied_usd: Math.round(median(members.map((member) => member.implied_value_usd))),
+      median_stability: round4(median(stressed.map((row) => row.stability))),
+      median_anchor_spread: round4(median(stressed.map((row) => row.anchor_spread))),
+      most_fragile: fragile.slug,
+      leader: leader.slug,
+    });
+  }
+
+  const bestRank = new Map<string, number>();
+  for (const row of board) {
+    const current = bestRank.get(row.category);
+    if (current === undefined || row.rank < current) bestRank.set(row.category, row.rank);
+  }
+  categories.sort(
+    (a, b) => bestRank.get(a.category)! - bestRank.get(b.category)! || (a.category < b.category ? -1 : 1),
+  );
+  return categories;
 }
 
 /**
@@ -136,6 +208,7 @@ export function analyzeSensitivity(board: BoardRow[]): SensitivityReport {
     median_anchor_spread: Math.round(median(rows.map((row) => row.anchor_spread)) * 10000) / 10000,
     top_heavy_stability: Math.round((steady / rows.length) * 10000) / 10000,
     most_fragile: fragile,
+    categories: analyzeCategories(board, rows),
   };
 }
 
