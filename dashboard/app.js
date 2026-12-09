@@ -59,55 +59,120 @@
     return node;
   }
 
-  // The farm plan is the same derivation main.ts writes to board.json: category, chains, TVL and age
-  // decide the action, the capital, the hold and every cost and time. No name is special-cased.
-  function chainOf(p) { return p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain'; }
+  // The farm plan is the same derivation main.ts writes to board.json: category, chains, TVL and
+  // age decide the action, the capital, the hold and every cost and time. No name is special-cased.
+  //
+  // The derivation is a small pipeline, kept explicit so the page and the board can be audited
+  // side by side:
+  //   1. context: the protocol's main chain (its first named chain) and the capital tier its TVL
+  //      earns — bigger protocols justify a larger position, smaller ones a starter position.
+  //   2. action: the category picks the verb (supply, provide, bridge, stake, deposit, mint...),
+  //      matched on lowercase substrings so DefiLlama's category spellings all land somewhere,
+  //      with a plain deposit as the fall-through for categories nothing else claims.
+  //   3. steps: seven fixed steps — wallet hygiene, source verification, the action itself, a
+  //      weekly qualifying action, the hold, the claim check and the monthly review — each with
+  //      its own cost and time, rendered by stepText into the single-string shape board.json
+  //      carries.
+  function chainOf(p) {
+    return p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain';
+  }
+
+  // Capital tiers by TVL: the position scales with the protocol's size, in four bands.
   function capitalFor(p) {
     if (p.tvl_usd >= 5e9) return 250;
     if (p.tvl_usd >= 1e9) return 150;
     if (p.tvl_usd >= 1e8) return 100;
     return 50;
   }
+
+  // Hold length by record length: younger protocols need the longer hold to be counted in
+  // more than one snapshot; established ones are already visible, so the hold is shorter.
   function holdDaysFor(age) {
     if (age === null || age === undefined) return 30;
     if (age < 180) return 60;
     if (age < 365) return 45;
     return 30;
   }
+
+  // Category matchers, in the order they are tried: the first one whose needle appears in
+  // the lowercase category writes the action. Each builder receives the same context, so
+  // the resulting sentence differs only in the verb phrase and the asset it names.
+  var ACTION_BUILDERS = [
+    { needles: ['lend', 'cdp', 'collateral'], build: function (name, chain, capital) { return 'Supply $' + capital + ' of USDC to ' + name + ' on ' + chain + ' and keep the position open.'; } },
+    { needles: ['dex', 'yield', 'leveraged farm'], build: function (name, chain, capital) { return 'Provide $' + capital + ' of liquidity to ' + name + "'s main pool on " + chain + ' and keep the position open.'; } },
+    { needles: ['bridge'], build: function (name, chain, capital) { return 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.'; } },
+    { needles: ['staking', 'restak'], build: function (name, chain, capital) { return "Stake $" + capital + " of the chain's staking asset through " + name + ' and keep the receipt.'; } },
+    { needles: ['perpetual', 'derivative'], build: function (name, chain, capital) { return 'Deposit $' + capital + ' of USDC as margin on ' + name + ' and open one small hedge.'; } },
+    { needles: ['prediction'], build: function (name, chain, capital) { return 'Fund $' + capital + ' and place one market position on ' + name + '.'; } },
+    { needles: ['curator', 'allocator'], build: function (name, chain, capital) { return 'Deposit $' + capital + ' into a ' + name + ' vault on ' + chain + ' and keep the shares.'; } },
+    { needles: ['stable'], build: function (name, chain, capital) { return 'Mint or deposit $' + capital + ' of the stable asset through ' + name + ' on ' + chain + '.'; } },
+    { needles: ['rwa'], build: function (name, chain, capital) { return "Mint $" + capital + " of the protocol's yield asset on " + chain + ' and hold it.'; } },
+    { needles: ['insurance'], build: function (name, chain, capital) { return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy.'; } }
+  ];
+
   function actionFor(p, capital, chain) {
     var c = (p.category || '').toLowerCase();
-    var name = p.name;
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Supply $' + capital + ' of USDC to ' + name + ' on ' + chain + ' and keep the position open.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return 'Provide $' + capital + ' of liquidity to ' + name + "'s main pool on " + chain + ' and keep the position open.';
-    if (c.indexOf('bridge') >= 0) return 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return "Stake $" + capital + " of the chain's staking asset through " + name + ' and keep the receipt.';
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Deposit $' + capital + ' of USDC as margin on ' + name + ' and open one small hedge.';
-    if (c.indexOf('prediction') >= 0) return 'Fund $' + capital + ' and place one market position on ' + name + '.';
-    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit $' + capital + ' into a ' + name + ' vault on ' + chain + ' and keep the shares.';
-    if (c.indexOf('stable') >= 0) return 'Mint or deposit $' + capital + ' of the stable asset through ' + name + ' on ' + chain + '.';
-    if (c.indexOf('rwa') >= 0) return "Mint $" + capital + " of the protocol's yield asset on " + chain + ' and hold it.';
-    if (c.indexOf('insurance') >= 0) return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy.';
-    return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and keep the position open.';
+    for (var i = 0; i < ACTION_BUILDERS.length; i++) {
+      var entry = ACTION_BUILDERS[i];
+      var hit = entry.needles.some(function (needle) { return c.indexOf(needle) >= 0; });
+      if (hit) return entry.build(p.name, chain, capital);
+    }
+    return 'Deposit $' + capital + ' of USDC into ' + p.name + ' on ' + chain + ' and keep the position open.';
   }
+
+  // One step, rendered: the action text, then its cost, then its time, in the exact shape
+  // board.json carries. Overlong renderings are truncated; implausibly short ones gain the
+  // standing instruction, so a rendered step always sits inside the gate's length bounds.
   function stepText(step) {
     var s = step.text + ' Cost: ' + step.cost + '. Time: ' + step.time + '.';
     if (s.length > 600) s = s.slice(0, 596) + '...';
     if (s.length < 20) s = s + " Hold the position and check the protocol's own page.";
     return s;
   }
+
   function farmSteps(p) {
     var chain = chainOf(p);
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
-    return [
-      { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
-      { text: 'Verify ' + p.name + "'s official site and contract addresses from its own documentation before you send anything, and bookmark that page.", cost: 'nothing to verify, and never pay for a link', time: '10 minutes' },
-      { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas', time: '15 minutes to set up' },
-      { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, and vary the action type once a month.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
-      { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
-      { text: "Write the wallet, the dates and every transaction in a farm log, and review the position monthly: exit if the protocol's TVL falls by a third or its team announces a token with a snapshot already taken.", cost: 'nothing but the log', time: '5 minutes a month' }
-    ].map(stepText);
+    var gasForAction = capital >= 150 ? 8 : 4;
+    var steps = [
+      {
+        text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.',
+        cost: 'under $3 of gas for the first transaction',
+        time: '5 minutes'
+      },
+      {
+        text: 'Verify ' + p.name + "'s official site and contract addresses from its own documentation before you send anything, and bookmark that page.",
+        cost: 'nothing to verify, and never pay for a link',
+        time: '10 minutes'
+      },
+      {
+        text: actionFor(p, capital, chain),
+        cost: '$' + capital + ' of capital and about $' + gasForAction + ' of gas',
+        time: '15 minutes to set up'
+      },
+      {
+        text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, and vary the action type once a month.',
+        cost: 'about $2 of gas a week',
+        time: '10 minutes a week'
+      },
+      {
+        text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.',
+        cost: 'the $' + capital + ' stays in the position',
+        time: hold + ' days'
+      },
+      {
+        text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.",
+        cost: 'no fee to check, and never pay to claim',
+        time: '10 minutes'
+      },
+      {
+        text: "Write the wallet, the dates and every transaction in a farm log, and review the position monthly: exit if the protocol's TVL falls by a third or its team announces a token with a snapshot already taken.",
+        cost: 'nothing but the log',
+        time: '5 minutes a month'
+      }
+    ];
+    return steps.map(stepText);
   }
 
   function readHash() {
@@ -365,6 +430,23 @@
     }
   }
 
+  // Keyboard navigation for the board: with a row focused, the arrow keys move the focus
+  // along the visible rows and Enter or Space opens the detail drawer (the row's own keydown
+  // handler, set when the row is built). The navigation works on the rows as rendered —
+  // after filtering and sorting — never on the raw data, so what the reader sees is exactly
+  // what the keys walk. Moving past either end simply stops; the browser's own scrolling
+  // follows the focus on its own.
+  function focusRow(delta) {
+    var rendered = app.querySelectorAll('tbody tr');
+    if (rendered.length === 0) return;
+    var current = document.activeElement;
+    var index = -1;
+    rendered.forEach(function (node, i) { if (node === current) index = i; });
+    var next = index === -1 ? (delta > 0 ? 0 : rendered.length - 1) : index + delta;
+    if (next < 0 || next >= rendered.length) return;
+    rendered[next].focus();
+  }
+
   function render() {
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
@@ -383,5 +465,8 @@
   render();
   window.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && dialog.open) dialog.close();
+    if (dialog.open) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); focusRow(1); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); focusRow(-1); }
   });
 })();
